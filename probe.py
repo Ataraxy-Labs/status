@@ -35,13 +35,24 @@ def check(m):
     ok = code == m["expect"] and (not m.get("contains") or m["contains"].encode() in body)
     return code, ms, ok
 
+def last_ok(i):
+    try:
+        lines = [l for l in open(f"{D}/history/{i}.csv") if l.strip()]
+        return lines[-1].strip().endswith(",1") if lines else True
+    except FileNotFoundError:
+        return True
+
+newly_down = []
 for m in MON:
+    was_up = last_ok(m["id"])
     code, ms, ok = check(m)
     if not ok:  # one retry after 20 s, so a single dropped packet is not an outage
         time.sleep(20)
         code, ms, ok = check(m)
     with open(f"{D}/history/{m['id']}.csv", "a") as f:
         f.write(f"{now},{code},{ms},{int(ok)}\n")
+    if was_up and not ok:
+        newly_down.append(f"{m['name']}: {m['url']} answered {code or 'nothing'} (expected {m['expect']})")
 
 def rows(i):
     try:
@@ -73,4 +84,7 @@ for m in MON:
         "uptime_all": pct(rs), "days": days,
     })
 json.dump(out, open(f"{D}/summary.json", "w"), separators=(",", ":"))
+# a check that just went from up to down fails the job once (the workflow reads this after saving the data), so
+# GitHub emails a failed run on the first red check instead of every 5 minutes while it stays red
+open("newly-down.txt", "w").write("".join(l + "\n" for l in newly_down))
 print(json.dumps([[m["id"], m["up_now"], m["last_code"], m["last_ms"]] for m in out["monitors"]]))
