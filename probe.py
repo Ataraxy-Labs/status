@@ -2,12 +2,24 @@
 (unix time, HTTP status, milliseconds, 1 if healthy), then data/summary.json rebuilt from the whole history.
 A monitor is healthy when it answers with its expected status (and, if set, its body contains the expected text)
 within 15 s. Run from outside land's own machines, so an outage of land's host is seen."""
-import json, os, ssl, time, urllib.request, urllib.error
+import json, os, re, ssl, time, urllib.request, urllib.error
 
 D = "data"
 MON = json.load(open("monitors.json"))
 os.makedirs(f"{D}/history", exist_ok=True)
 now = int(time.time())
+
+def installer_version():
+    # the version the installer hands out today, so the download check follows each release instead of pinning one
+    with urllib.request.urlopen("https://useland.dev/install", timeout=15) as r:
+        return re.search(r'LAND_VERSION:-([0-9.]+)', r.read().decode()).group(1)
+
+for m in MON:
+    if "{version}" in m["url"]:
+        try:
+            m["url"] = m["url"].replace("{version}", installer_version())
+        except Exception:
+            pass  # the URL keeps its placeholder and the check fails, which is the truth: no installable version
 
 def check(m):
     req = urllib.request.Request(m["url"], method=m.get("method", "GET"), headers={"User-Agent": "useland-status/1"})
@@ -23,13 +35,24 @@ def check(m):
     ok = code == m["expect"] and (not m.get("contains") or m["contains"].encode() in body)
     return code, ms, ok
 
+def last_ok(i):
+    try:
+        lines = [l for l in open(f"{D}/history/{i}.csv") if l.strip()]
+        return lines[-1].strip().endswith(",1") if lines else True
+    except FileNotFoundError:
+        return True
+
+newly_down = []
 for m in MON:
+    was_up = last_ok(m["id"])
     code, ms, ok = check(m)
     if not ok:  # one retry after 20 s, so a single dropped packet is not an outage
         time.sleep(20)
         code, ms, ok = check(m)
     with open(f"{D}/history/{m['id']}.csv", "a") as f:
         f.write(f"{now},{code},{ms},{int(ok)}\n")
+    if was_up and not ok:
+        newly_down.append(f"{m['name']}: {m['url']} answered {code or 'nothing'} (expected {m['expect']})")
 
 def rows(i):
     try:
@@ -61,4 +84,7 @@ for m in MON:
         "uptime_all": pct(rs), "days": days,
     })
 json.dump(out, open(f"{D}/summary.json", "w"), separators=(",", ":"))
+# a check that just went from up to down fails the job once (the workflow reads this after saving the data), so
+# GitHub emails a failed run on the first red check instead of every 5 minutes while it stays red
+open("newly-down.txt", "w").write("".join(l + "\n" for l in newly_down))
 print(json.dumps([[m["id"], m["up_now"], m["last_code"], m["last_ms"]] for m in out["monitors"]]))
