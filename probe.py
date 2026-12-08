@@ -2,12 +2,24 @@
 (unix time, HTTP status, milliseconds, 1 if healthy), then data/summary.json rebuilt from the whole history.
 A monitor is healthy when it answers with its expected status (and, if set, its body contains the expected text)
 within 15 s. Run from outside land's own machines, so an outage of land's host is seen."""
-import json, os, ssl, time, urllib.request, urllib.error
+import json, os, re, ssl, time, urllib.request, urllib.error
 
 D = "data"
 MON = json.load(open("monitors.json"))
 os.makedirs(f"{D}/history", exist_ok=True)
 now = int(time.time())
+
+def installer_version():
+    # the version the installer hands out today, so the download check follows each release instead of pinning one
+    with urllib.request.urlopen("https://useland.dev/install", timeout=15) as r:
+        return re.search(r'LAND_VERSION:-([0-9.]+)', r.read().decode()).group(1)
+
+for m in MON:
+    if "{version}" in m["url"]:
+        try:
+            m["url"] = m["url"].replace("{version}", installer_version())
+        except Exception:
+            pass  # the URL keeps its placeholder and the check fails, which is the truth: no installable version
 
 def check(m):
     req = urllib.request.Request(m["url"], method=m.get("method", "GET"), headers={"User-Agent": "useland-status/1"})
